@@ -179,17 +179,38 @@ pub fn findings(events: &[AuditEvent], names: &HashMap<String, String>, secrets:
             nights.entry((e.actor_id.as_str(), l.format("%Y-%m-%d").to_string())).or_default().push(e);
         }
     }
+    // one night is odd, the same thing every night is a cron job
+    let mut per_actor: HashMap<&str, Vec<(String, Vec<&AuditEvent>)>> = HashMap::new();
     for ((actor, day), evs) in nights {
-        let t = ts(evs[0]).unwrap().with_timezone(&Local).format("%H:%M");
-        out.push(Finding {
-            sev: Sev::Low,
-            kind: "odd-hours",
-            title: format!("{} read{} at {t}", evs.len(), if evs.len() == 1 { "" } else { "s" }),
-            detail: format!("between {:02}:00 and {:02}:00 on {day}", r.quiet_from, r.quiet_to),
-            actor: name(actor),
-            at: evs[0].created_at.clone(),
-            events: evs.iter().map(|e| e.id.clone()).collect(),
-        });
+        per_actor.entry(actor).or_default().push((day, evs));
+    }
+    for (actor, mut list) in per_actor {
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+        if list.len() >= 3 {
+            let t = ts(list[0].1[0]).unwrap().with_timezone(&Local).format("%H:%M");
+            out.push(Finding {
+                sev: Sev::Low,
+                kind: "odd-hours",
+                title: format!("night reads on {} nights", list.len()),
+                detail: format!("around {t} each time, looks like a scheduled job"),
+                actor: name(actor),
+                at: list.last().unwrap().1[0].created_at.clone(),
+                events: list.iter().flat_map(|(_, e)| e.iter().map(|e| e.id.clone())).collect(),
+            });
+            continue;
+        }
+        for (day, evs) in list {
+            let t = ts(evs[0]).unwrap().with_timezone(&Local).format("%H:%M");
+            out.push(Finding {
+                sev: Sev::Medium,
+                kind: "odd-hours",
+                title: format!("{} read{} at {t}", evs.len(), if evs.len() == 1 { "" } else { "s" }),
+                detail: format!("between {:02}:00 and {:02}:00 on {day}", r.quiet_from, r.quiet_to),
+                actor: name(actor),
+                at: evs[0].created_at.clone(),
+                events: evs.iter().map(|e| e.id.clone()).collect(),
+            });
+        }
     }
 
     // destructive stuff is worth a look even if it was fine

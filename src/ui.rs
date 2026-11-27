@@ -79,10 +79,10 @@ fn drawer(app: &mut App, ctx: &egui::Context, sc: &Scheme) {
         .show(ctx, |ui| {
             let high = app.findings.iter().filter(|f| f.sev == Sev::High).count();
             for (v, label) in [
-                (View::Overview, "◉   Overview".to_string()),
+                (View::Overview, "🛡   Overview".to_string()),
                 (View::Timeline, "☰   Timeline".to_string()),
-                (View::Events, format!("≡   Events{}", app.data.as_ref().map(|d| format!("  ·  {}", d.events.len())).unwrap_or_default())),
-                (View::Report, "🗒   Report".to_string()),
+                (View::Events, format!("🔍   Events{}", app.data.as_ref().map(|d| format!("  ·  {}", d.events.len())).unwrap_or_default())),
+                (View::Report, "💾   Report".to_string()),
             ] {
                 if theme::nav_item(ui, sc, &label, app.view == v, 48.0).clicked() {
                     app.view = v;
@@ -330,7 +330,7 @@ fn timeline(app: &mut App, ui: &mut egui::Ui, sc: &Scheme) {
     lanes.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
     let flagged: HashSet<&str> = app.findings.iter().filter(|f| f.sev != Sev::Low).flat_map(|f| f.events.iter().map(String::as_str)).collect();
     let label_w = 170.0;
-    let lane_h = 40.0;
+    let lane_h = ((ui.available_height() - 40.0) / lanes.len().max(1) as f32).clamp(40.0, 76.0);
     let mut clicked = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let w = ui.available_width();
@@ -340,16 +340,20 @@ fn timeline(app: &mut App, ui: &mut egui::Ui, sc: &Scheme) {
         let xw = w - label_w - 8.0;
         let hp = resp.hover_pos();
         let mut tip: Option<&AuditEvent> = None;
-        // grid: days (or hours for 24 h)
-        let step = if span <= 90_000.0 { 3600.0 * 3.0 } else { 86400.0 };
-        let mut s = 0.0;
-        while s <= span {
+        // grid on local midnights (or every 3 h for the 24 h view)
+        let step: i64 = if span <= 90_000.0 { 3 * 3600 } else { 86400 };
+        let l0 = t0.with_timezone(&chrono::Local);
+        let mut g = l0.date_naive().and_hms_opt(0, 0, 0).and_then(|d| d.and_local_timezone(chrono::Local).single()).unwrap_or(l0.with_timezone(&chrono::Local));
+        while g < l0 {
+            g += chrono::Duration::seconds(step);
+        }
+        while g.with_timezone(&chrono::Utc) <= t1.with_timezone(&chrono::Utc) {
+            let s = (g.with_timezone(&chrono::Utc) - t0.with_timezone(&chrono::Utc)).num_seconds() as f32;
             let x = x0 + xw * s / span;
             p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom() - 20.0)], Stroke::new(1.0f32, sc.outline_variant.gamma_multiply(0.5)));
-            let t = t0 + chrono::Duration::seconds(s as i64);
-            let lab = if step < 86400.0 { t.with_timezone(&chrono::Local).format("%H:%M") } else { t.with_timezone(&chrono::Local).format("%a %d") };
+            let lab = if step < 86400 { g.format("%H:%M") } else { g.format("%a %d") };
             p.text(egui::pos2(x + 3.0, rect.bottom() - 8.0), egui::Align2::LEFT_CENTER, lab.to_string(), egui::FontId::proportional(11.0), sc.on_surface_variant);
-            s += step;
+            g += chrono::Duration::seconds(step);
         }
         for (i, (actor, evs)) in lanes.iter().enumerate() {
             let y = rect.top() + i as f32 * lane_h + lane_h / 2.0;
@@ -440,23 +444,29 @@ fn events(app: &mut App, ui: &mut egui::Ui, sc: &Scheme) {
                     let y = rect.center().y;
                     let mut x = rect.left() + 10.0;
                     p.circle_filled(egui::pos2(x + 3.0, y), 4.0, event_color(sc, e));
-                    x += 16.0;
+                    if all_flagged.contains(e.id.as_str()) {
+                        p.text(egui::pos2(x + 12.0, y), egui::Align2::LEFT_CENTER, "⚑", egui::FontId::proportional(13.0), sc.error);
+                    }
+                    x += 28.0;
                     let font = egui::FontId::proportional(13.0);
                     let mono = egui::FontId::monospace(12.0);
+                    // fixed time/action/actor, the path takes what's left, ip only if it fits
+                    let rest = rect.right() - x - 110.0 - 170.0 - 170.0;
+                    let ip_w = if rest > 330.0 { 130.0 } else { 0.0 };
                     let cols: [(String, f32, &egui::FontId, Color32); 5] = [
                         (local(&e.created_at, "%a %H:%M:%S"), 110.0, &mono, sc.on_surface_variant),
-                        (e.action.clone(), 180.0, &font, if is_denied(e) { sc.error } else { sc.on_surface }),
-                        (d.name(&e.actor_id), 190.0, &font, sc.on_surface),
-                        (path_of(e).unwrap_or_else(|| d.name(&e.resource_id)), 230.0, &font, sc.on_surface_variant),
-                        (e.ip_address.clone().unwrap_or_default(), 130.0, &mono, sc.on_surface_variant),
+                        (e.action.clone(), 170.0, &font, if is_denied(e) { sc.error } else { sc.on_surface }),
+                        (d.name(&e.actor_id), 170.0, &font, sc.on_surface),
+                        (path_of(e).unwrap_or_else(|| d.name(&e.resource_id)), (rest - ip_w).max(40.0), &font, sc.on_surface_variant),
+                        (e.ip_address.clone().unwrap_or_default(), ip_w, &mono, sc.on_surface_variant),
                     ];
                     for (t, w, f, c) in cols {
+                        if w <= 0.0 {
+                            continue;
+                        }
                         let g = p.layout_no_wrap(t, f.clone(), c);
                         p.with_clip_rect(egui::Rect::from_min_size(egui::pos2(x, rect.top()), egui::vec2(w - 8.0, row_h))).galley(egui::pos2(x, y - g.size().y / 2.0), g, c);
                         x += w;
-                    }
-                    if all_flagged.contains(e.id.as_str()) {
-                        p.text(egui::pos2(rect.right() - 12.0, y), egui::Align2::RIGHT_CENTER, "⚑", egui::FontId::proportional(14.0), sc.error);
                     }
                     if resp.clicked() {
                         app.selected = if sel { None } else { Some(e.id.clone()) };

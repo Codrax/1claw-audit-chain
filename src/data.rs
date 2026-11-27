@@ -31,7 +31,7 @@ pub fn fetch(c: &mut Client, days: i64) -> Result<Data, String> {
     // names are nice to have, the log still works without them
     if let Ok(agents) = c.agents() {
         for a in agents {
-            names.insert(a.id, format!("🤖 {}", a.name));
+            names.insert(a.id, format!("⚙ {}", a.name));
         }
     }
     if let Ok(vs) = c.vaults() {
@@ -44,6 +44,11 @@ pub fn fetch(c: &mut Client, days: i64) -> Result<Data, String> {
                     secrets.push((s.id, format!("{}/{}", v.name, s.path), s.created_at));
                 }
             }
+        }
+    }
+    for e in &events {
+        if e.actor_type == "user" && !e.actor_id.is_empty() {
+            names.entry(e.actor_id.clone()).or_insert_with(|| format!("👤 user {}", e.actor_id.chars().take(8).collect::<String>()));
         }
     }
     Ok(Data { from, to, events, verify, names, secrets, vaults })
